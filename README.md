@@ -1,0 +1,63 @@
+# Strider
+
+**Amortized Emulation of Dijkstra Shortcut Cost Matrices and Parallel Linear-Time Sequence Modeling**
+
+[Hansol Son](https://orcid.org/0009-0002-3707-3783) · [Reference guide](docs/reference.md) · [Measurements](results/README.md) · [Citation](CITATION.cff) · [Apache-2.0](LICENSE)
+
+Strider converts token content and position into a directed cost matrix. Each destination selects a low-cost source by adding the token's starting costs to that matrix. A single minimum over prompt positions per layer builds the context, and one fixed vector per layer carries it into generation.
+
+The same operation can answer shortest-path queries on an observed graph. The two runnable examples below show how to learn shortcut matrices from distances and how to use latent matrices for sequence prediction.
+
+## Quick start
+
+Use Python 3.10 or later. From a fresh checkout, run these commands in a virtual environment.
+
+```bash
+python -m pip install -e .
+python -m examples.graph
+python -m examples.sequence
+python -m unittest discover -s tests -v
+```
+
+Both examples run on CPU using synthetic data. The graph example computes the two exact arrival vectors from Figure 2, fits a two-stage predictor on a family of four-node graphs, then identifies the winning source by differentiation. The sequence example trains a small byte model, aligns its suffix predictions and continues a repeated pattern.
+
+## Prefill and decode
+
+```python
+import torch
+from strider import Strider, StriderConfig
+
+model = Strider(StriderConfig.tiny()).eval()
+prompt = torch.tensor([list(b"shortcut")])
+logits, state = model.prefill(prompt)
+
+for position in range(prompt.size(1), prompt.size(1) + 4):
+    token = logits.argmax(dim=-1)
+    logits, state = model.decode_step(token, position, state)
+```
+
+This snippet demonstrates the API with random weights. Use `Strider()` for the paper's 33,818,576-parameter configuration. Its FP32 state has shape `[12, batch, 384]` and occupies **18 KiB per sequence**. Weights and temporary tensors use additional memory.
+
+| Task | Entry point |
+| --- | --- |
+| Query a cost matrix | [readout](strider/readout.py) |
+| Learn two directed graph matrices | [GraphShortcuts](strider/graph.py) |
+| Train on all causal prefixes | [Strider.forward](strider/model.py) |
+| Align a prompt and its continuation | [alignment_loss](strider/model.py) |
+| Check correctness | [CPU tests](tests/test_strider.py) |
+
+## Paper results
+
+![Training and prefill speed relative to the 34M Transformer on one Tesla T4](docs/speed.png)
+
+At 8,192 tokens, the 34M Strider implementation achieved 1.29x training throughput and 1.65x batch-one prefill speed relative to a 34M sinusoidal Transformer on a single Tesla T4. Mean PG-19 test cross-entropy was 3.6024 and 3.2967 nats/token, respectively. The [training curves and timing data](results/README.md) show how these comparisons change with length.
+
+## Release scope
+
+This repository provides a portable FP32 PyTorch reference for the graph predictor and the long-context Strider architecture. It includes the objective and operations for causal training, prompt alignment, prefill and decoding. It also includes the measurement records used for the plots. The full PG-19 corpus, tokenizer, pretrained weights, optimized GPU kernels and distributed training infrastructure are outside this release. Use short inputs for CPU experiments. The [reference guide](docs/reference.md) explains the memory cost.
+
+## Citation and license
+
+If you use Strider in research, please cite Hansol Son, *Strider: Amortized Emulation of Dijkstra Shortcut Cost Matrices and Parallel Linear-Time Sequence Modeling* (2026). Machine-readable software metadata is in [CITATION.cff](CITATION.cff).
+
+Copyright 2026 Hansol Son. The software is distributed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE).
