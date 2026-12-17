@@ -55,6 +55,22 @@ def _rms(x: Tensor, eps: float) -> Tensor:
     return x * torch.rsqrt(x.square().mean(dim=-1, keepdim=True) + eps)
 
 
+def _center_table(raw: Tensor) -> Tensor:
+    # Match the training kernel's tie order: first destination, then first source.
+    if torch.is_grad_enabled():
+        ground = raw.min(-2, keepdim=True).values.min(-1, keepdim=True).values
+    else:
+        ground = raw.amin(dim=(-2, -1), keepdim=True)
+    return raw - ground
+
+
+def _prompt_min(e: Tensor) -> Tensor:
+    # During alignment the first minimizing position receives the gradient.
+    if torch.is_grad_enabled():
+        return e.min(dim=1, keepdim=True).values
+    return e.amin(dim=1, keepdim=True)
+
+
 def _linear(width, out, bias, gen):
     bound = 1.0 / math.sqrt(width)
     w = (torch.rand(width, out, generator=gen) * 2.0 - 1.0) * bound
@@ -83,6 +99,9 @@ class _Block(nn.Module):
         scale = math.sqrt(2.0 / math.sqrt(M * R))
         self.Bm_U = P(torch.randn(M, C, N, R, generator=gen) * scale)
         self.Bm_V = P(torch.randn(M, C, R, N, generator=gen) * scale)
+        self.register_buffer("_basis_cache", None, persistent=False)
+        self._basis_key = None
+        self.register_load_state_dict_post_hook(self._after_load)
         boundary = torch.randn(d, C * N, generator=gen) * (0.60 / math.sqrt(d))
         self.d0_proj_w = P(boundary[:, N:].clone() if first else boundary)
         self.d0_proj_b = P(torch.zeros(C * N))
@@ -95,6 +114,29 @@ class _Block(nn.Module):
         down = 1.0 / math.sqrt(cfg.d_ff) / math.sqrt(2 * cfg.n_layers)
         self.ffn_w_down = P(torch.randn(cfg.d_ff, d, generator=gen) * down)
 
+    def _after_load(self, module, incompatible_keys):
+        self._basis_cache = self._basis_key = None
+
+    def train(self, mode: bool = True):
+        if mode:
+            self._basis_cache = self._basis_key = None
+        return super().train(mode)
+
+    def _basis(self) -> Tensor:
+        """Share the expanded basis across prompts and steps with fixed weights."""
+        u, v = self.Bm_U, self.Bm_V
+        if torch.is_grad_enabled():
+            return u @ v
+        # Optimizer updates and checkpoint copies advance the version counters.
+        # Parameters created inside inference_mode have no counter.
+        key = tuple((id(p), None if p.is_inference() else p._version, p.device, p.dtype)
+                    for p in (u, v))
+        if self._basis_cache is None or self._basis_key != key:
+            with torch.autocast(device_type=u.device.type, enabled=False):
+                self._basis_cache = u @ v
+            self._basis_key = key
+        return self._basis_cache
+
     def table(self, z: Tensor) -> Tensor:
         """Map [batch, contexts, K] to directed matrices [batch, contexts, C, N, N]."""
         k = self.cfg.K
@@ -106,8 +148,8 @@ class _Block(nn.Module):
         hidden = hidden + torch.asinh(mean / 4) * self.mlp_w1[k]
         hidden = hidden + torch.asinh(torch.sqrt(var + 1e-12) / 4) * self.mlp_w1[k + 1]
         weights = F.silu(hidden + self.mlp_b1) @ self.mlp_w2
-        raw = self.Zbar + torch.einsum("blm,mcij->blcij", weights, self.Bm_U @ self.Bm_V)
-        return raw - raw.amin(dim=(-2, -1), keepdim=True)
+        raw = self.Zbar + torch.einsum("blm,mcij->blcij", weights, self._basis())
+        return _center_table(raw)
 
     def forward(self, h, ref, prompt, previous, hard):
         cfg = self.cfg
@@ -122,7 +164,7 @@ class _Block(nn.Module):
         elif prompt == 0:  # all causal prefix targets
             g = e.cummin(dim=1).values
         else:  # one prompt context, followed by optional supervised suffixes
-            g = e[:, :prompt].amin(dim=1, keepdim=True)
+            g = _prompt_min(e[:, :prompt])
             if prompt < e.size(1):
                 suffix = e[:, prompt:].cummin(dim=1).values
                 g = torch.cat((g, torch.minimum(g, suffix)), dim=1)
@@ -190,19 +232,23 @@ class Strider(nn.Module):
         return (_rms(h, self.cfg.rms_eps) * self.norm_out) @ self.emb_w.t()
 
     def forward(self, tokens, *, delta=None, prompt=0, hard=False):
-        """Causal logits by default. With prompt > 0, score from index prompt - 1."""
+        """Score all prefixes with cummin even in eval mode. For generation use prefill.
+
+        With prompt > 0, reduce the prompt once and scan only the supplied suffix.
+        The first returned logit is at index prompt - 1.
+        """
         h, _ = self._run(tokens, delta, prompt, None, 0, hard)
         return self._logits(h[:, max(0, prompt - 1):])
 
     @torch.no_grad()
     def prefill(self, tokens, *, delta=None, hard=False):
-        """Return next-token logits [B,V] and uncentered minima [layers,B,K]."""
+        """One global reduction per layer, zero prefix scans. Return logits and minima."""
         h, minima = self._run(tokens, delta, tokens.size(1), None, 0, hard)
         return self._logits(h[:, -1]), torch.stack(minima)
 
     @torch.no_grad()
     def decode_step(self, token, position: int, state, *, delta=None, hard=False):
-        """Consume one token ID per batch item at the zero-based input position."""
+        """Update cached minima with one token per batch item, without a prefix scan."""
         if token.ndim != 1 or state.shape != (self.cfg.n_layers, token.size(0), self.cfg.K):
             raise ValueError("Expected token [batch] and state [layers,batch,K]")
         h, minima = self._run(token[:, None], delta, 0, state, position, hard)

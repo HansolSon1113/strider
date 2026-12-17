@@ -25,14 +25,16 @@ The soft readout is the negative temperature times the log of the sum of exponen
 
 Token IDs are integer tensors of shape `[B,L]`. The optional `delta` is an offset tensor of shape `[B]`. It defaults to zero. The PG-19 training runs sampled offsets from zero through `64*L-1` and kept the maximum period at 512. Keep the same offset across a prompt and all its decoding steps.
 
-| Call | Returned logits | Visible context |
-| --- | --- | --- |
-| `model(x)` | `[B,L,V]` | All causal prefixes |
-| `model(x, prompt=P)` | `[B,L-P+1,V]` | Full prompt at index P-1, then causal suffixes |
-| `model.prefill(x)` | `[B,V]` and state | One global minimum per layer |
-| `model.decode_step(token, t, state)` | `[B,V]` and updated state | The prior minima plus one input at index t |
+| Call | Returned logits | Time-axis operation per layer | Prefix scans per layer |
+| --- | --- | --- | --- |
+| `model(x)` | `[B,L,V]` | `cummin` over all causal prefixes | 1 |
+| `model(x, prompt=P)` with `0 < P < L` | `[B,L-P+1,V]` | One prompt minimum and `cummin` over the supplied suffix | 1 |
+| `model.prefill(x)` | `[B,V]` and state | One global `amin` over the prompt | 0 |
+| `model.decode_step(token, t, state)` | `[B,V]` and updated state | Elementwise `minimum` of the prior minima and the current proposal | 0 |
 
-The default forward pass shares prefix minima to supervise every position. Global prefill makes the first-layer reference constant within the prompt. This changes upper-layer costs relative to causal prefix scoring. The exact equivalence tested here is between prompt-conditioned suffix scoring and decoding from the **same** prompt. The first decoding input is at position P.
+The call selects the execution path. Calling `model.eval()` or disabling gradients still leaves `model(x)` in all-prefix scoring mode. With `prompt=L` the suffix is empty and the forward pass reduces the prompt once. The time-axis counts above exclude minima over latent nodes and matrix entries.
+
+The default forward pass shares prefix minima to supervise every position. Global prefill makes the first-layer reference constant within the prompt. This changes upper-layer costs relative to causal prefix scoring. The exact equivalence tested here is between prompt-conditioned suffix scoring and decoding from the **same** prompt. The first decoding input is at position P. The final prompt logit at P-1 predicts that input.
 
 The state stores uncentered minima. Allocate a fresh state for every new prompt. Keep model weights, device and batch order fixed throughout a continuation. Use `hard=True` consistently across calls to replace the soft node readout with exact source selection.
 
@@ -52,7 +54,11 @@ loss.backward()
 
 The teacher contributes causal cross-entropy on every target. The student contributes cross-entropy and a teacher-to-student KL divergence on indices P through L-1. The KL term detaches the teacher distribution. The prompt's final prediction is excluded from the student objective. The two parts have equal weight.
 
+For tied prompt minima, the first minimizing position receives the gradient. For ties in the global matrix minimum, the training kernel selects the smallest destination index and then the smallest source index. The reference follows both conventions.
+
 ## Resource use and validation
+
+The first inference call computes the products of the low-rank factors and caches them on the model. All sequences reuse these products while each context supplies its own mixing coefficients. At 34M the FP32 products occupy 13.5 MiB shared across the batch, in addition to 18 KiB of context per sequence. The cache is excluded from `state_dict()`. Loading weights or returning to training clears it. Gradient-enabled calls compute the products directly so both factors receive gradients.
 
 The reference builds explicit tensors with axes `[batch, context, channel, source, destination]`. During training a single FP32 tensor of this shape at batch one and length 8,192 occupies 192 MiB for the 34M model. Several such tensors can be live at once. For the prompt path the matrix is shared, while the local cost comparisons still cover each token. Start with the tiny configuration or short sequences.
 

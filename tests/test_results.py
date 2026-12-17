@@ -21,8 +21,16 @@ class Measurements(unittest.TestCase):
         with (RESULTS / "pg19_training.csv").open() as stream:
             rows = list(csv.DictReader(stream))
         keys = {(r["seed"], r["model"], r["context_tokens"], r["stage_step"]) for r in rows}
-        self.assertEqual(len(rows), 737)
+        self.assertEqual(len(rows), 746)
         self.assertEqual(len(keys), len(rows))
+        for step in (50, 100, 150, 200, 1050, 1100, 1150, 1200, 1250):
+            self.assertIn(("42", "Transformer", "1024", str(step)), keys)
+        offsets = {1024: 0, 4096: 49_971_200, 8192: 99_909_632}
+        for row in rows:
+            length = int(row["context_tokens"])
+            tokens = int(row["stage_step"]) * (32768 if length == 1024 else 65536)
+            self.assertEqual(int(row["stage_tokens"]), tokens)
+            self.assertEqual(int(row["cumulative_tokens"]), tokens + offsets[length])
         for seed in ("42", "137"):
             for model in ("Strider", "Transformer"):
                 run = [r for r in rows if (r["seed"], r["model"]) == (seed, model)]

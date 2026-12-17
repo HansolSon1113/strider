@@ -1,12 +1,32 @@
+from collections import Counter
 import math
 import unittest
-from unittest.mock import patch
 
 import torch
 from torch.testing import assert_close
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from examples.graph import distances
 from strider import GraphShortcuts, Strider, StriderConfig, alignment_loss, readout
+from strider.model import _center_table, _prompt_min
+
+
+class ReductionTrace(TorchDispatchMode):
+    """Observe operations below both the Tensor methods and torch functions."""
+
+    def __init__(self):
+        super().__init__()
+        self.ops = Counter()
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        name = func._schema.name.split("::")[-1]
+        if name.startswith("cum") or "scan" in name:
+            self.ops["scan"] += 1
+        elif name == "amin" and args[0].ndim == 3 and list(args[1]) == [1]:
+            self.ops["prompt"] += 1
+        elif name == "minimum":
+            self.ops["step"] += 1
+        return func(*args, **(kwargs or {}))
 
 
 class GraphTests(unittest.TestCase):
@@ -57,12 +77,63 @@ class SequenceTests(unittest.TestCase):
         changed[:, 6:] = (changed[:, 6:] + 5) % 256
         assert_close(self.model(x)[:, :6], self.model(changed)[:, :6])
 
-    def test_prefill_has_no_prefix_scan(self):
-        with patch.object(torch.Tensor, "cummin", side_effect=AssertionError("unexpected scan")):
-            with patch.object(torch, "cummin", side_effect=AssertionError("unexpected scan")):
-                _, state = self.model.prefill(self.tokens)
-        self.assertEqual(tuple(state.shape), (3, 2, 32))
-        self.assertEqual(state.numel() * state.element_size(), 2 * self.model.cfg.state_bytes)
+    def test_generation_has_no_prefix_scan(self):
+        layers = self.model.cfg.n_layers
+        for hard in (False, True):
+            for p in (1, 6, 12):
+                with self.subTest(hard=hard, prompt=p):
+                    with ReductionTrace() as trace:
+                        _, state = self.model.prefill(self.tokens[:, :p], hard=hard)
+                    self.assertEqual(trace.ops, {"prompt": layers})
+                    self.assertEqual(state.numel() * state.element_size(), 2 * self.model.cfg.state_bytes)
+                    for t in range(p, self.tokens.size(1)):
+                        with ReductionTrace() as trace:
+                            _, state = self.model.decode_step(self.tokens[:, t], t, state, hard=hard)
+                        self.assertEqual(trace.ops, {"step": layers})
+
+    @torch.no_grad()
+    def test_scoring_reductions_in_eval_mode(self):
+        layers = self.model.cfg.n_layers
+        with ReductionTrace() as trace:
+            self.model(self.tokens)
+        self.assertEqual(trace.ops, {"scan": layers})
+        with ReductionTrace() as trace:
+            self.model(self.tokens, prompt=6)
+        self.assertEqual(trace.ops, {"prompt": layers, "scan": layers, "step": layers})
+
+    def test_tied_minima_follow_training_kernel(self):
+        proposals = torch.tensor([[[1.], [1.], [3.]]], requires_grad=True)
+        _prompt_min(proposals).sum().backward()
+        assert_close(proposals.grad, torch.tensor([[[1.], [0.], [0.]]]))
+        # (1, 0) beats (0, 1) by destination, then (2, 0) by source.
+        z = torch.tensor([[2., 0., 1.], [0., 2., 2.], [0., 1., 2.]], requires_grad=True)
+        _center_table(z).sum().backward()
+        expected = torch.ones_like(z)
+        expected[1, 0] -= z.numel()
+        assert_close(z.grad, expected)
+
+    def test_basis_reuse_and_refresh(self):
+        block = self.model.blocks[0]
+        _, state = self.model.prefill(self.tokens[:, :6])
+        basis = block._basis_cache
+        assert_close(basis, block.Bm_U @ block.Bm_V)
+        self.model.decode_step(self.tokens[:, 6], 6, state)
+        self.model.prefill(self.tokens)
+        self.assertIs(block._basis_cache, basis)
+        self.assertFalse(any("cache" in k for k in self.model.state_dict()))
+        with torch.no_grad():
+            block.Bm_V.add_(0.25)
+        self.model.prefill(self.tokens)
+        self.assertIsNot(block._basis_cache, basis)
+        assert_close(block._basis_cache, block.Bm_U @ block.Bm_V)
+        self.model.load_state_dict(self.model.state_dict())
+        self.assertIsNone(block._basis_cache)
+        self.model.prefill(self.tokens)
+        self.model.train()
+        self.assertIsNone(block._basis_cache)
+        self.model(self.tokens).square().mean().backward()
+        for factor in (block.Bm_U, block.Bm_V):
+            self.assertGreater(factor.grad.abs().sum().item(), 0)
 
     @torch.no_grad()
     def test_suffix_matches_decoding(self):
@@ -94,6 +165,8 @@ class SequenceTests(unittest.TestCase):
         self.assertEqual(sum(p.numel() for p in model.parameters()), 33_818_576)
         _, state = model.prefill(self.tokens[:1, :3])
         self.assertEqual(state.numel() * state.element_size(), 18 * 1024)
+        bases = [block._basis_cache for block in model.blocks]
+        self.assertEqual(sum(b.numel() * b.element_size() for b in bases), 13_824 * 1024)
 
 
 if __name__ == "__main__":

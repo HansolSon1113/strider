@@ -23,6 +23,8 @@ Both examples run on CPU using synthetic data. The graph example computes the tw
 
 ## Prefill and decode
 
+**Use `prefill()` and `decode_step()` for generation.** Each layer reduces the complete prompt once, then compares one new proposal with the stored minima at each decoding step. Both calls use zero prefix scans. The default `model(x)` scores every causal prefix with `cummin`, including in evaluation mode.
+
 ```python
 import torch
 from strider import Strider, StriderConfig
@@ -36,7 +38,7 @@ for position in range(prompt.size(1), prompt.size(1) + 4):
     logits, state = model.decode_step(token, position, state)
 ```
 
-This snippet demonstrates the API with random weights. Use `Strider()` for the paper's 33,818,576-parameter configuration. Its FP32 state has shape `[12, batch, 384]` and occupies **18 KiB per sequence**. Weights and temporary tensors use additional memory.
+This snippet demonstrates the API with random weights. Use `Strider()` for the paper's 33,818,576-parameter configuration. Its FP32 state has shape `[12, batch, 384]` and occupies **18 KiB per sequence**. The expanded basis matrices occupy 13.5 MiB shared by all sequences. Weights and temporary tensors use additional memory.
 
 | Task | Entry point |
 | --- | --- |
