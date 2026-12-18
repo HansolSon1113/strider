@@ -1,5 +1,5 @@
 cff-version: 1.2.0
-message: "If you use this implementation, please cite the Strider manuscript."
+message: "If you use this implementation, please cite the Strider preprint."
 title: "Strider: Amortized Emulation of Dijkstra Shortcut Cost Matrices and Parallel Linear-Time Sequence Modeling"
 type: software
 repository-code: "https://github.com/HansolSon1113/strider"
@@ -9,3 +9,18 @@ authors:
     orcid: "https://orcid.org/0009-0002-3707-3783"
 version: "0.1.0"
 license: Apache-2.0
+preferred-citation:
+  type: generic
+  status: preprint
+  title: "Strider: Amortized Emulation of Dijkstra Shortcut Cost Matrices and Parallel Linear-Time Sequence Modeling"
+  authors:
+    - family-names: Son
+      given-names: Hansol
+      orcid: "https://orcid.org/0009-0002-3707-3783"
+  publisher:
+    name: Zenodo
+  year: 2026
+  date-published: "2026-12-18"
+  version: "v1"
+  doi: "10.5281/zenodo.25368552"
+  url: "https://zenodo.org/records/25368552"

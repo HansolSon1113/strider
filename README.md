@@ -2,6 +2,10 @@
 
 **Amortized Emulation of Dijkstra Shortcut Cost Matrices and Parallel Linear-Time Sequence Modeling**
 
+[![Strider preprint DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25368552.svg)](https://doi.org/10.5281/zenodo.25368552)
+
+[Read the preprint](https://zenodo.org/records/25368552) · [Download PDF](https://zenodo.org/records/25368552/files/Strider.pdf)
+
 [Hansol Son](https://orcid.org/0009-0002-3707-3783) · [Reference guide](docs/reference.md) · [Measurements](results/README.md) · [Citation](CITATION.cff) · [Apache-2.0](LICENSE)
 
 Strider converts token content and position into a directed cost matrix. Each destination selects a low-cost source by adding the token's starting costs to that matrix. A single minimum over prompt positions per layer builds the context, and one fixed vector per layer carries it into generation.
@@ -60,6 +64,10 @@ This repository provides a portable FP32 PyTorch reference for the graph predict
 
 ## Citation and license
 
-If you use Strider in research, please cite Hansol Son, *Strider: Amortized Emulation of Dijkstra Shortcut Cost Matrices and Parallel Linear-Time Sequence Modeling* (2026). Machine-readable software metadata is in [CITATION.cff](CITATION.cff).
+If you use Strider in research, please cite the [preprint](https://doi.org/10.5281/zenodo.25368552).
+
+> Son, H. (2026). *Strider: Amortized Emulation of Dijkstra Shortcut Cost Matrices and Parallel Linear-Time Sequence Modeling* (v1) [Preprint]. Zenodo. [https://doi.org/10.5281/zenodo.25368552](https://doi.org/10.5281/zenodo.25368552)
+
+[CITATION.cff](CITATION.cff) includes the software metadata and the preferred paper citation.
 
 Copyright 2026 Hansol Son. The software is distributed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE).
