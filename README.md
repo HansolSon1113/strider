@@ -8,9 +8,9 @@
 
 [Hansol Son](https://orcid.org/0009-0002-3707-3783) · [Reference guide](docs/reference.md) · [Measurements](results/README.md) · [Citation](CITATION.cff) · [Apache-2.0](LICENSE)
 
-Strider converts token content and position into a directed cost matrix. Each destination selects a low-cost source by adding the token's starting costs to that matrix. A single minimum over prompt positions per layer builds the context, and one fixed vector per layer carries it into generation.
+**Dijkstra emulation.** The [graph predictor](strider/graph.py) learns directed shortcut cost matrices from final distances alone. For each set of edge costs on a fixed graph, it builds the matrices once and reuses them across queries. Each readout takes a soft minimum over the cost of entering at each source plus the shortcut cost to the destination.
 
-The same operation can answer shortest-path queries on an observed graph. The two runnable examples below show how to learn shortcut matrices from distances and how to use latent matrices for sequence prediction.
+**Sequence modeling.** Strider applies the same minimum-cost readout to latent nodes. Each token proposes costs from its content and position. A single minimum over prompt positions per layer determines the shortcut matrices, and one fixed vector per layer carries the context into generation.
 
 ## Quick start
 
@@ -23,7 +23,10 @@ python -m examples.sequence
 python -m unittest discover -s tests -v
 ```
 
-Both examples run on CPU using synthetic data. The graph example computes the two exact arrival vectors from Figure 2, fits a two-stage predictor on a family of four-node graphs, then identifies the winning source by differentiation. The sequence example trains a small byte model, aligns its suffix predictions and continues a repeated pattern.
+Both examples run on CPU using synthetic data.
+
+- [Graph example](examples/graph.py) reproduces Figure 2. Adding C as a second start with entry cost 2 lowers the cost of reaching D from 6 to 5. The example then trains a two-stage predictor and identifies C by differentiating the predicted cost at D.
+- [Sequence example](examples/sequence.py) trains a small byte model, aligns its suffix predictions and continues a repeated pattern.
 
 ## Prefill and decode
 
@@ -53,6 +56,12 @@ This snippet demonstrates the API with random weights. Use `Strider()` for the p
 | Check correctness | [CPU tests](tests/test_strider.py) |
 
 ## Paper results
+
+### Dijkstra emulation
+
+In the 128-node within-group evaluation ([Table 2](https://zenodo.org/records/25368552)), gradients of predicted distances with respect to entry costs identified the winning source for **98.85%** of destinations reached by at least one edge. Combining predicted distances with observed incoming edges recovered the immediate predecessor for **95.84%** of those destinations.
+
+### Sequence modeling
 
 ![Training and prefill speed relative to the 34M Transformer on one Tesla T4](docs/speed.png)
 
